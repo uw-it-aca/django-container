@@ -13,7 +13,8 @@ A configurable container for deploying Django applications
 to the unix socket `/var/run/gunicorn/gunicorn.sock`. In Kubernetes, an nginx
 sidecar added by [django-production-chart](https://github.com/uw-it-aca/django-production-chart)
 (`proxyServer.enabled: true`) shares that socket directory and serves the app on
-`proxyServer.servicePort` (default 8080). Release this as a new major version.
+`proxyServer.servicePort` (default 8080). This applies to all releases >= 4.0.0, however
+3.0 releases will be maintained and available during the transition period. 
 
 Things that used to rely on the image answering on port 8000 (CI smoke tests,
 `docker run -p 8000:8000`, ad-hoc compose files) need either `ENV=localdev`
@@ -55,5 +56,66 @@ APP_LOCATIONS_CONF=./docker/locations.conf docker compose up
 ```
 
 The app env must not set `ENV=localdev`, which starts `runserver` instead of
-gunicorn. The app is then served at http://localhost:8080 (`PROXY_PORT` to change). Keep `compose/nginx.conf` in sync with the chart's
-`templates/_proxy_server.tpl`.
+gunicorn. The app is then served at http://localhost:8080 (`PROXY_PORT` to change).
+Keep `compose/nginx.conf` in sync with the chart's `templates/_proxy_server.tpl`.
+
+### Debugging
+
+Since this image has limited tooling installed (no curl, no package manager, etc),
+`kubectl exec` will no longer provide any meaningful ability to inspect or troubleshoot
+in a running pod. Instead, attach an ephemeral debug container with `kubectl debug`,
+using the `django-debug-container` image built from this repo (Ubuntu 24.04 with
+`curl`, `ps`, `dig`, `psql`, `jq`, `lsof`, `strace` and similar). `--target` puts it in
+the app container's process namespace, so it can see gunicorn's processes and, through
+`/proc/<pid>/root`, the app container's filesystem:
+
+```
+# Find the pod and the name of the app container
+kubectl get pods -n <namespace>
+kubectl get pod <pod> -n <namespace> -o jsonpath='{.spec.containers[*].name}'
+
+# Start a shell alongside it
+kubectl debug -it <pod> -n <namespace> \
+  --image=<registry>/django-debug-container:<version> \
+  --target=<app-container> --profile=general -- bash
+```
+
+Inside the debug container:
+
+```
+ps aux                                   # gunicorn master and workers
+ls /proc/<gunicorn-pid>/root/app/        # the app container's filesystem
+tr '\0' '\n' < /proc/<gunicorn-pid>/environ   # its environment
+curl --unix-socket /proc/<gunicorn-pid>/root/var/run/gunicorn/gunicorn.sock \
+  http://localhost/<path>                # hit the app directly, bypassing nginx
+```
+
+Notes:
+
+- The debug image runs as `acait` (uid 1000), the same user as the app. Pods
+  run as non-root, so `kubectl debug` warns that some capabilities granted by
+  the debug profile may not work; that's expected. Running as the app's
+  user is what lets the debug container read `/proc/<pid>/root`, the
+  environment and the gunicorn socket. There is no root, so tools can't be
+  installed at runtime: add them to the `django-debug-container` stage of the
+  `Dockerfile` instead.
+- Ephemeral containers can't be removed. After you exit, the debug container
+  stays in the pod (stopped) until the pod is replaced, and its logs hold
+  everything typed and printed in the session, including any secrets from
+  the environment, readable with `kubectl logs <pod> -c <debugger-name>`.
+  When you're done, replace the pod:
+  `kubectl delete pod <pod> -n <namespace>` (the Deployment recreates it) or
+  `kubectl rollout restart deployment/<name> -n <namespace>`.
+- A crash-looping app container has no process to attach to, and the
+  `/proc/<pid>/root` view disappears each time it restarts. Start with
+  `kubectl logs <pod> -c <app-container> --previous`, and reproduce locally
+  with the compose setup above if the logs aren't enough.
+
+Locally, the docker equivalent is to join the running container's PID and
+network namespaces:
+
+```
+docker build --target django-debug-container -t django-debug-container .
+docker run --rm -it --pid=container:<container> --network=container:<container> \
+  django-debug-container
+```
