@@ -240,5 +240,39 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
 
 CMD ["dumb-init", "--rewrite", "15:0", "/scripts/start.sh"]
 
-# Stage 5: default target is the runtime image, never the test image
+# Stage 5: Debug container for `kubectl debug --target=<app-container>`.
+# The runtime image has no apt-get or tools, and pods run as non-root, so the
+# tools are installed here and the image runs as acait (uid 1000), the same
+# user as the app, which lets it read /proc/<pid>/root and the gunicorn socket.
+FROM ubuntu:24.04 AS django-debug-container
+
+ARG DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && \
+    apt-get install --no-install-recommends -y \
+    bash-completion \
+    ca-certificates \
+    curl \
+    dnsutils \
+    iproute2 \
+    iputils-ping \
+    jq \
+    less \
+    lsof \
+    netcat-openbsd \
+    postgresql-client-16 \
+    procps \
+    strace \
+    vim-tiny && \
+    rm -rf /var/lib/apt/lists/*
+
+RUN usermod -l acait -d /home/acait -m ubuntu && \
+    groupmod -n acait ubuntu
+
+USER acait
+WORKDIR /home/acait
+
+CMD ["bash"]
+
+# Stage 6: default target is the runtime image, never the test image
 FROM django-container AS default
