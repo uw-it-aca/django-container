@@ -6,10 +6,12 @@
 #
 
 import re
+from django.conf import settings
 from django.urls import URLPattern, URLResolver, get_resolver
 from django.urls.resolvers import RoutePattern, RegexPattern
 
-url_patterns = {}
+# list preserves url ordering
+url_patterns = []
 
 
 def leading_caret(pattern):
@@ -24,7 +26,7 @@ def add_url_pattern(prefix, entry):
         url_type = "Exact"
     elif isinstance(entry.pattern, RegexPattern):
         pattern_regex = leading_caret(entry.pattern._regex) if prefix else entry.pattern._regex
-        pattern = f"{re.sub(r"\(\?P<[^>]+>([^\)]+)\)", r"\1", f"{prefix}{pattern_regex}")}"
+        pattern = f"{re.sub(r"\(\?P<[^>]+>([^\)]+)\)", r"(\1)", f"{prefix}{pattern_regex}")}"
 
         # coalesce leading carets to catch lone '^' in prefix
         re.sub(r'^\^+', '^', pattern)
@@ -36,16 +38,19 @@ def add_url_pattern(prefix, entry):
         else:
             pattern = f"^{pattern}"
 
-        if pattern == "^/$":
-            pattern = "/"
+        # kgateway RegularExpression implicitly begins and ends pattern
+        pattern = pattern.removeprefix('^').removesuffix('$')
+        if pattern == "/":
             url_type = "Exact"
+        elif re.match(r'^/[a-zA-Z0-9\/]*$', pattern):
+            url_type = "PathPrefix"
         else:
             url_type = "RegularExpression"
     else:
         pattern = f"{prefix}{entry.pattern}"
         url_type = None
 
-    url_patterns[pattern] = url_type
+    url_patterns.append((url_type, pattern))
 
 
 def collect_urls(patterns=None, prefix=""):
@@ -57,14 +62,27 @@ def collect_urls(patterns=None, prefix=""):
         elif isinstance(entry, URLResolver):
             collect_urls(entry.url_patterns, prefix=f"{prefix}{entry.pattern}")
 
+def print_yaml(pattern_type, url):
+    print(f"- type: {pattern_type}\n  value: {url}")
 
+
+# gather pattern_types and urls, dump suitable yaml for each
 collect_urls()
 
-for url, pattern_type in url_patterns.items():
-    if pattern_type is None:
-        print(f"# unknown url type with value: {url}")
-    elif re.match(r'/(?:metrics|health|ready)', url):
-        print(f"# suppressing internal observability url: {url}")
-    else:
-        # suppress urls intended for internal observability
-        print(f"- type: {pattern_type}\n  value: {url}")
+seen_urls = set()
+for pattern_type, url in url_patterns:
+    if url not in seen_urls:
+        if pattern_type is None:
+            print(f"# unknown url type with value: {url}")
+        elif re.match(r'/(?:metrics|health|ready)', url):
+            print(f"# suppressing internal observability url: {url}")
+        else:
+            print_yaml(pattern_type, url)
+    # else duplicate url already resolved
+
+        seen_urls.add(url)
+
+# collect non-urls.py urls
+static_url = getattr(settings, "STATIC_URL")
+if static_url:
+    print_yaml('PathPrefix', static_url.rstrip('/'))
