@@ -1,6 +1,7 @@
 #
 #  Collect comprehensive list of all urls in the Django project and print
-#  them in yaml format suitable for kgateway httproute.
+#  them in yaml format suitable for kgateway httproute, translating django
+#  pattern semantics to kgateway regex.
 #
 #  Exclude urls intended for internal observability.
 #
@@ -43,6 +44,7 @@ def add_url_pattern(prefix, entry):
         if pattern == "/":
             url_type = "Exact"
         elif re.match(r'^/[a-zA-Z0-9\/]*$', pattern):
+            # simplify path to a prefix if it doesn't look like a regex
             url_type = "PathPrefix"
         else:
             url_type = "RegularExpression"
