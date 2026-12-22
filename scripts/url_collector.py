@@ -27,7 +27,7 @@ def add_url_pattern(prefix, entry):
         url_type = "Exact"
     elif isinstance(entry.pattern, RegexPattern):
         pattern_regex = leading_caret(entry.pattern._regex) if prefix else entry.pattern._regex
-        pattern = f"{re.sub(r"\(\?P<[^>]+>([^\)]+)\)", r"(\1)", f"{prefix}{pattern_regex}")}"
+        pattern = f"{re.sub(r'\(\?P<[^>]+>([^\)]+)\)', r'(\1)', f'{prefix}{pattern_regex}')}"
 
         # coalesce leading carets to catch lone '^' in prefix
         re.sub(r'^\^+', '^', pattern)
